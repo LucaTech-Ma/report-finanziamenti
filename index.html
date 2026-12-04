@@ -1306,11 +1306,118 @@ function cellaQuotaM(D, per, amb, titolo, Y){
   const q = pct(x[0], m[0]), q0 = pct(x[1], m[1]);
   return kpiCell(titolo, fmtP(q), `${fmtP(q0)} nel ${Y - 1}`, delta(q, q0, true, String(Y - 1)));
 }
+/* ---------- caricare un report Federauto dal PDF, direttamente dalla pagina (richiesta di Luca del 4/12/2026) ----------
+   Il PDF si legge nel browser con pdf.js e non viene caricato da nessuna parte: si salvano solo i numeri dei nostri marchi.
+   Si leggono le tabelle «Marca e Canale di Vendita» (mese e cumulato) e «Modello (TOP 50)». */
+let PDFJS_P = null;
+function caricaPdfjs(){
+  if (!PDFJS_P){
+    const base = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
+    PDFJS_P = import(base + "pdf.min.mjs").then(lib=>{ lib.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs"; return lib; });
+    PDFJS_P.catch(()=>{ PDFJS_P = null; });
+  }
+  return PDFJS_P;
+}
+const MARCHI_FA = {opel:"OPEL", peugeot:"PEUGEOT", citroen:"CITROEN", suzuki:"SUZUKI", mazda:"MAZDA", leapmotor:"LEAPMOTOR"};
+const NUM_FA = /^-?\d{1,3}(\.\d{3})*(,\d+)?$|^-?\d+(,\d+)?$/;
+const normFA = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+function righeFA(items){
+  const righe = [];
+  items.slice().sort((a, b)=>b.y - a.y).forEach(it=>{ const r = righe.find(r=>Math.abs(r.y - it.y) < 3); if (r) r.c.push(it); else righe.push({y:it.y, c:[it]}); });
+  return righe.map(r=>{
+    const tok = r.c.sort((a, b)=>a.x - b.x).map(i=>i.s).join(" ").split(/\s+/).filter(Boolean), lab = [], num = [], raw = [];
+    tok.forEach(t=>{ if (NUM_FA.test(t)){ num.push(Number(t.replace(/\./g, "").replace(",", "."))); raw.push(t); } else if (/^#+$/.test(t)){ num.push(null); raw.push(t); } else if (!num.length) lab.push(t); });
+    return {lab:normFA(lab.join(" ")), num, raw};
+  });
+}
+function nomeModelloFA(k, lab){
+  const resto = lab.slice(MARCHI_FA[k].length + 1).split(" ").map(w=>/\d/.test(w) || w.length <= 2 ? w : w.charAt(0) + w.slice(1).toLowerCase()).join(" ");
+  return `${MK[k].t} ${resto}`.trim();
+}
+async function leggiFederauto(file){
+  const lib = await caricaPdfjs();
+  const pdf = await lib.getDocument({data:new Uint8Array(await file.arrayBuffer()), isEvalSupported:false}).promise;
+  const pagine = [];
+  for (let i = 1; i <= pdf.numPages; i++){
+    const tc = await (await pdf.getPage(i)).getTextContent();
+    const items = tc.items.filter(it=>it.str && it.str.trim()).map(it=>({s:it.str, x:it.transform[4], y:it.transform[5]}));
+    pagine.push({testo:items.map(i=>i.s).join(" ").replace(/\s+/g, " "), righe:righeFA(items)});
+  }
+  const errore = m => { throw {messaggio:m}; };
+  const trova = re => pagine.find(p=>re.test(p.testo));
+  const pMese = trova(/Italia per Marca e Canale di Vendita \(MESE\)/), pAnno = trova(/Italia per Marca e Canale di Vendita \(CUMULATO\)/);
+  if (!pMese || !pAnno) errore("Non trovo le tabelle «Marca e Canale di Vendita»: il file non sembra un report Federauto sul mercato delle autovetture.");
+  const agg = pMese.testo.match(/Aggiornamento archivi:\s*(\d\d)\/(\d\d)\/(\d{4})/);
+  if (!agg) errore("Non trovo la data di aggiornamento del report.");
+  const doc = {aggiornamento:`${agg[3]}-${agg[2]}-${agg[1]}`, periodi:{mese:(pMese.testo.match(/\d+-\d+ [A-Za-z]{3} \d{4}/) || [""])[0], anno:(pAnno.testo.match(/Gen(?:-[A-Za-z]{3})? \d{4}/) || [""])[0]}, mercato:{}, marchi:{}, modelli:[]};
+  [[pMese, "mese"], [pAnno, "anno"]].forEach(([p, amb])=>{
+    p.righe.forEach(r=>{
+      const v = r.num; let T, P, Sc, N;
+      if (v.length === 17){ T = [v[0], v[1]]; P = [v[2], v[4]]; Sc = [v[7], v[9]]; N = [v[12], v[14]]; }
+      else if (v.length === 14){ T = [v[0], v[1]]; P = [v[2], v[4]]; Sc = [v[6], v[8]]; N = [v[10], v[12]]; }
+      else return;
+      const k = Object.keys(MARCHI_FA).find(x=>MARCHI_FA[x] === r.lab);
+      if (r.lab && !k) return;
+      if ([0, 1].some(i=>[T[i], P[i], Sc[i], N[i]].some(x=>x == null) || Math.abs(P[i] + Sc[i] + N[i] - T[i]) > 0.5)) errore(`${k ? MK[k].t : "Totale"}: privati, società e noleggio non tornano con il totale. Il formato del report potrebbe essere cambiato.`);
+      const vend = [P[0] + Sc[0], P[1] + Sc[1]];
+      if (!r.lab) doc.mercato[amb] = vend; else (doc.marchi[k] = doc.marchi[k] || {})[amb] = vend;
+    });
+  });
+  if (!doc.mercato.mese || !doc.mercato.anno) errore("Non trovo la riga del totale nelle tabelle per canale.");
+  if (!doc.periodi.mese || !doc.periodi.anno) errore("Non trovo i periodi del report (mese e da inizio anno).");
+  const pMod = trova(/Italia per Modello \(TOP 50\)/);
+  if (pMod){
+    let pos = 0;
+    pMod.righe.forEach(r=>{
+      /* i nomi fatti di numeri (Peugeot 208, 3008) finiscono tra i numeri: si rimettono nel nome */
+      let lab = r.lab, num = r.num, raw = r.raw;
+      while (lab && num.length > 10){ lab += " " + raw[0]; num = num.slice(1); raw = raw.slice(1); }
+      if (num.length !== 10 || !lab || lab === "ALTRI MODELLI" || lab === "MODELLO") return;
+      pos++;
+      const k = Object.keys(MARCHI_FA).find(x=>lab.startsWith(MARCHI_FA[x] + " "));
+      if (k) doc.modelli.push({k, nome:nomeModelloFA(k, lab), pos, mese:[num[0], num[2]], anno:[num[5], num[7]]});
+    });
+  }
+  return doc;
+}
+async function caricaPdfFederauto(file){
+  V.pdfM = true; render();
+  try { V.anteprimaM = await leggiFederauto(file); }
+  catch(e){ toast("Report non letto", e && e.messaggio ? e.messaggio : "Non riesco a leggere il PDF. Controlla che sia il report Federauto «Andamento del mercato autovetture in Italia» e riprova.", true); }
+  V.pdfM = false; render();
+}
+async function salvaMercato(){
+  const A = V.anteprimaM; if (!A || V.salvaM) return;
+  if (!S.salvaMercato){ toast("Salvataggio non disponibile", "Apri la pagina dove inserisci i mesi per salvare il report.", true); return; }
+  V.salvaM = true; render();
+  try { await S.salvaMercato(A.aggiornamento, A); V.agg = A.aggiornamento; V.anteprimaM = null; toast("Report salvato", `Federauto, ${fmtAgg(A.aggiornamento)}`); }
+  catch(e){ toast("Salvataggio non riuscito", e && e.code === "invalid_argument" ? "Il tuo account non può salvare i report." : "Riprova tra qualche istante.", true); }
+  V.salvaM = false; render();
+}
+function anteprimaMercato(){
+  const A = V.anteprimaM; if (!A) return "";
+  const gia = S.mercato && S.mercato[A.aggiornamento];
+  return `<div class="panel hl"><div class="panel-h"><div><p class="kicker">Report Federauto letto</p><h3>Report del ${esc(fmtAgg(A.aggiornamento))}</h3><p class="sub">Mese ${esc(periodoFA(A.periodi.mese))} · da inizio anno ${esc(periodoFA(A.periodi.anno))} · ${Object.keys(A.marchi).length} marchi su ${MARCHI.length} · ${A.modelli.length} modelli tra i 50 più venduti. Privati, società e noleggio tornano con i totali.${gia ? " Sostituisce il report già salvato con la stessa data." : ""} Il PDF resta sul tuo computer: si salvano solo questi numeri.</p></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary t" id="salva-mercato"${V.salvaM ? " disabled" : ""}>${V.salvaM ? "Salvataggio…" : "Salva il report"}</button><button class="btn t" id="annulla-mercato">Annulla</button></div></div></div>`;
+}
+function modelliMercato(D, per, Y){
+  const lista = (D.modelli || []).filter(x=>per.m.includes(x.k)).sort((a, b)=>a.pos - b.pos);
+  const testa = `<div class="sec-head"><div><p class="kicker">I veicoli</p><h2>I nostri modelli tra i più venduti</h2><p class="sub">Modelli dei nostri marchi nella classifica Federauto dei 50 più venduti del mese. Per i modelli il report non separa il noleggio: qui i numeri comprendono tutti i canali</p></div></div>`;
+  if (!D.modelli) return `<section style="display:grid;gap:14px">${testa}<p class="m-fonte">Questo report è stato caricato prima della sezione dei modelli: ricaricalo dal PDF per vederli.</p></section>`;
+  if (!lista.length) return `<section style="display:grid;gap:14px">${testa}<p class="m-fonte">Nessun modello di questi marchi tra i 50 più venduti del mese.</p></section>`;
+  const c = x => { const d = varM(x); return `<td>${x && x[0] != null ? fmt(x[0]) : "—"}</td><td class="${clsM(d)}">${d == null ? "—" : segnoM(d)}</td>`; };
+  return `<section style="display:grid;gap:14px">${testa}
+    <div class="tw"><table>
+    <thead><tr class="grp"><th colspan="2"></th><th colspan="2" style="text-align:center">Mese in corso</th><th colspan="2" style="text-align:center">Da inizio anno</th></tr>
+    <tr><th>Modello</th><th>Posizione</th><th>Auto</th><th>Sul ${Y - 1}</th><th>Auto</th><th>Sul ${Y - 1}</th></tr></thead>
+    <tbody>${lista.map(x=>`<tr><td><span class="sq" style="background:${COL_MARCHIO[x.k][0]}"></span>${esc(x.nome)}</td><td class="dim">${x.pos}°</td>${c(x.mese)}${c(x.anno)}</tr>`).join("")}</tbody></table></div></section>`;
+}
+
 function vistaMercato(){
   if (S.mode === "loading") return scheletro();
   if (S.mode === "assente") return vuoto("Mercato", "Dati non disponibili", "Non riesco a leggere i dati in questo momento. Ricarica la pagina tra qualche istante.");
   const cur = mercatoCorrente();
-  if (!cur) return vuoto("Mercato", "Nessun report Federauto caricato", "La pagina mostra le vendite dei nostri marchi dal report Federauto «Andamento del mercato autovetture in Italia», appena viene caricato.");
+  if (!cur) return anteprimaMercato() + vuoto("Mercato", "Nessun report Federauto caricato", S.owner && S.salvaMercato ? "Carica il PDF del report Federauto «Andamento del mercato autovetture in Italia» con il pulsante in alto a destra." : "La pagina mostra le vendite dei nostri marchi dal report Federauto «Andamento del mercato autovetture in Italia», appena viene caricato.");
   const {D, per} = cur, Y = Number(V.agg.slice(0, 4)), pm = periodoFA(D.periodi.mese), pa = periodoFA(D.periodi.anno);
   const kpi = `<div class="kpis">
       ${cellaTrendM(D, per, "mese", `Mese in corso · ${esc(pm.replace(/ \d{4}$/, ""))}`, Y)}
@@ -1332,7 +1439,7 @@ function vistaMercato(){
     <tbody>${ordine.map(k=>riga(MK[k].t, [k], "", k)).join("")}${per.m.length > 1 ? riga("Totale " + per.t.toLowerCase(), per.m, "tot") : ""}
     <tr class="dim"><td>Mercato, privati e società</td><td>${fmt(m.mese[0])}</td><td>${segnoM(dmM)}</td><td></td><td>${fmt(m.anno[0])}</td><td>${segnoM(dmA)}</td><td></td><td>100%</td></tr></tbody></table></div>
     <p class="m-fonte">Fonte: Federauto, «Andamento del mercato autovetture in Italia», report del ${esc(fmtAgg(V.agg))}. Vendite a privati e società, noleggio escluso. Il mese in corso arriva fino al giorno del report e si confronta con gli stessi giorni del ${Y - 1}. Dati a uso interno.</p></section>`;
-  return kpi + tabella;
+  return anteprimaMercato() + kpi + tabella + modelliMercato(D, per, Y);
 }
 function filtriMercato(){
   const cur = mercatoCorrente(); if (!cur) return "";
@@ -1384,6 +1491,7 @@ function render(){
   if (mercato){ const cm = mercatoCorrente(); $("#pag-sopra").textContent = cm ? `${cm.per.t === "Gruppo" ? "Tutto il gruppo" : cm.per.t} · Federauto, ${fmtAgg(V.agg)}` : "Mercato"; }
   /* il pulsante del PDF predefinito serve solo a chi non ha la pagina "Crea il report", cioè ai lettori (richiesta di Luca del 3/11) */
   $("#azione-testata").innerHTML = lettura && ks.length && S.downloads !== null && !S.owner ? `<button class="g-pdf t" id="scarica-pdf" ${V.pdfInCorso ? "disabled" : ""}><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>${V.pdfInCorso ? "Preparazione…" : "Report PDF"}</button>` : "";
+  if (mercato && S.owner && S.salvaMercato) $("#azione-testata").innerHTML = `<label class="g-pdf t" for="pdf-federauto"${V.pdfM ? ' aria-disabled="true"' : ""}><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>${V.pdfM ? "Lettura del PDF…" : "Carica report Federauto"}</label><input type="file" id="pdf-federauto" accept="application/pdf,.pdf" hidden${V.pdfM ? " disabled" : ""}>`;
   $("#vista").className = lettura || mercato ? "lettura" : "lavoro";
   $("#vista").innerHTML = lettura ? vistaLettura() : mercato ? vistaMercato() : V.tab === "crea" ? vistaCrea() : vistaInserisci();
   if (V.tab === "panoramica") disegnaGrafici();
@@ -1406,6 +1514,8 @@ document.addEventListener("click", async e=>{
   if (t.id === "riscrivi-punti" && R){ const cur = periodoCorrente(); if (cur){ const a = aggrega(cur.P.keys, cur.per.m), c = cur.P.cmpOk ? aggrega(cur.P.cmp, cur.per.m) : null; R.punti = puntiChiave(cur.P, cur.per, a, c); salvaR(); render(); toast("Punti riscritti", "I punti in evidenza ripartono dai numeri del periodo."); } return; }
   if (t.id === "ripristina-report" && R){ try { localStorage.removeItem(R.chiave); } catch(err){} R = null; render(); toast("Report ripristinato", "Testi, sezioni e punti tornano quelli predefiniti."); return; }
   if (t.id === "crea-pdf" && R){ if (!V.pdfInCorso) scaricaReport(R); return; }
+  if (t.id === "salva-mercato"){ salvaMercato(); return; }
+  if (t.id === "annulla-mercato"){ V.anteprimaM = null; render(); return; }
   if (t.id === "escludi-corso"){ V.escludi = !V.escludi; render(); return; }
   const g = e.target.closest && e.target.closest("[data-gran]"); if (g){ V.gran = g.getAttribute("data-gran"); V.periodo = null; render(); return; }
   const pr = e.target.closest && e.target.closest("[data-perimetro]"); if (pr){ scegliPerimetro(pr.getAttribute("data-perimetro")); return; }
@@ -1440,6 +1550,7 @@ document.addEventListener("change", e=>{
   if (R && t.hasAttribute && t.hasAttribute("data-sez")){ const x = R.sezioni.find(y=>y.id === t.getAttribute("data-sez")); if (x) x.on = t.checked; salvaR(); return; }
   if (t.id === "sel-periodo"){ V.periodo = t.value; render(); return; }
   if (t.id === "sel-agg"){ V.agg = t.value; render(); return; }
+  if (t.id === "pdf-federauto"){ const f = t.files && t.files[0]; t.value = ""; if (f) caricaPdfFederauto(f); return; }
   if (t.id === "sel-perimetro"){ V.perimetro = t.value; render(); return; }
   if (t.id === "e-mese" || t.id === "e-anno"){ caricaDraft(mk(Number($("#e-anno").value), Number($("#e-mese").value))); render(); return; }
   if (t.id === "f-parziale"){ E.draft.parziale = t.checked; salvaBozza(); return; }
@@ -1501,6 +1612,7 @@ async function avviaSupabase(cfg){
     set: async (dati) => { const { data, error } = await sb.from("mesi").upsert({ mese, dati }).select("mese"); errore(error); if (!data.length) throw {code:"invalid_argument"}; await ricarica(); },
     delete: async () => { const { error } = await sb.from("mesi").delete().eq("mese", mese); errore(error); await ricarica(); },
   })};
+  S.salvaMercato = async (id, dati) => { const { data, error } = await sb.from("mercato").upsert({ aggiornamento:id, dati }).select("aggiornamento"); errore(error); if (!data.length) throw {code:"invalid_argument"}; await ricarica(); };
   let entrato = null;
   const entra = async (session) => {
     if (!session){ entrato = null; S.email = null; S.owner = false; S.docs = {}; S.mercato = {}; S.mode = "login"; render(); return; }
@@ -1533,6 +1645,7 @@ async function avvia(){
       snap.docs.forEach(d=>{ if (/^\d{4}-\d{2}$/.test(d.id)) docs[d.id] = d.data(); });
       S.docs = docs; render();
     }, ()=>{ S.mode = "assente"; render(); });
+    S.salvaMercato = (id, dati) => db.collection("mercato").doc(id).set(dati);
     db.collection("mercato").onSnapshot(snap=>{
       const mer = {};
       snap.docs.forEach(d=>{ if (/^\d{4}-\d{2}-\d{2}$/.test(d.id)) mer[d.id] = d.data(); });

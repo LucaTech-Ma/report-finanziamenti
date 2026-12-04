@@ -8,7 +8,12 @@ La versione del Report Finanziamenti da aprire fuori da claude.ai, con un link. 
 - `dati-locali/` – **esclusa da git**: lo storico con i dati reali (`02_storico.sql`) e l'elenco delle email autorizzate (`03_accessi.sql`). Non va mai pubblicata.
 
 ## Stato
-- **4/12/2026, in prova solo sull'artefatto (da validare, non su GitHub):**
+- **4/12/2026, validato da Luca («Apposto, finisci di pubblicare») e pubblicato su GitHub, applicato anche al sorgente pulito:**
+  - pulsante «Carica report Federauto» nella pagina Mercato, solo per l'editore: legge il PDF nel browser con pdf.js (da jsdelivr), controlla che privati, società e noleggio tornino con i totali, mostra un riepilogo e salva solo i numeri nella tabella `mercato`. Il PDF non viene caricato da nessuna parte. Provato sui due report (luglio 2025 e novembre 2026): stessi numeri dell'estrattore Python dell'osservatorio, marchi, mercato e modelli.
+  - sezione «I veicoli»: i modelli dei nostri marchi nella top 50 Federauto del mese, con posizione, mese e da inizio anno. Il report non separa il noleggio per modello: lì i numeri sono su tutti i canali, ed è scritto nella pagina.
+  - Con questo, a regime basta lanciare una volta `sql/04_mercato_schema.sql` e poi caricare i PDF dalla pagina: `prepara_mercato.py` e `04_mercato.sql` restano solo come alternativa.
+- **4/12/2026, pubblicato su GitHub con il via di Luca (`7616e30`):** pulsante «Escludi il mese in corso» e pagina «Mercato». Manca ancora la tabella su Supabase (`sql/04_mercato_schema.sql`, da lanciare una volta): finché non c'è, la pagina Mercato resta vuota e il resto funziona.
+- **4/12/2026, prima prova sull'artefatto (poi pubblicata, vedi sopra):**
   - pulsante «Escludi il mese in corso» nei filtri: toglie il mese parziale da tutti i periodi, così il confronto con i periodi precedenti torna possibile (richiesta di Luca);
   - nuova pagina «Mercato» (richiesta di Luca): dati Federauto dei marchi del concessionario, solo vendite a privati e società (noleggio escluso), mese in corso e da inizio anno sull'anno prima, a confronto con il mercato, più la quota. Se un marchio sposta il risultato del gruppo di oltre 5 punti, la pagina dà anche il risultato senza di lui. Decisioni di Luca del 4/12: la concessionaria può vedere i dati Federauto; i dati li carica Claude dal PDF.
   - Già applicati anche al sorgente pulito in `4-archivio/`. Per pubblicarli: lanciare una volta `sql/04_mercato_schema.sql` in Supabase, poi `python prepara_mercato.py` e incollare `dati-locali/04_mercato.sql`, poi `costruisci.py` dal sorgente pulito e push. A ogni nuovo report Federauto: estrattore dell'osservatorio (`2-aree/04-moov/osservatorio-mercato/`), poi `prepara_mercato.py` e lo SQL.
