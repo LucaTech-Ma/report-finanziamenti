@@ -94,6 +94,9 @@ h3{font-family:var(--serif);font-weight:600;font-size:1.15rem;letter-spacing:-.0
 .kpi-d .v{font-weight:500;color:var(--ink)}
 .kpi-d .v.up{color:var(--accent)}
 .kpi-d .v.down{color:var(--ink-2)}
+.m-su{color:var(--verde);font-weight:600}
+.m-giu{color:var(--ink-2)}
+.m-fonte{font-size:12.5px;color:var(--meta);margin:0;line-height:1.5}
 .note-band{font-family:var(--serif);font-style:italic;color:var(--ink-2);margin:-18px 0 0;font-size:.95rem}
 .skel{background:var(--s200);height:12px}
 @media (prefers-reduced-motion: no-preference){ .skel{animation:pulse 1.6s ease-in-out infinite} @keyframes pulse{50%{opacity:.5}} }
@@ -350,6 +353,7 @@ body{background:var(--deep)}
       <button class="t" data-tab="panoramica" aria-pressed="true"><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16M8 15l3-4 3 2 5-6"/></svg><span>Panoramica</span></button>
       <button class="t" data-tab="marchi" aria-pressed="false"><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>Marchi</span></button>
       <button class="t" data-tab="credito" aria-pressed="false"><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/></svg><span>Credito</span></button>
+      <button class="t" data-tab="mercato" aria-pressed="false"><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Mercato</span></button>
       <div class="sep" aria-hidden="true"></div>
       <button class="t" id="tab-crea" data-tab="crea" aria-pressed="false"><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg><span>Crea il report</span></button>
       <button class="t" id="tab-inserisci" data-tab="inserisci" aria-pressed="false"><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>Inserisci un mese</span></button>
@@ -365,7 +369,7 @@ body{background:var(--deep)}
       </header>
       <div id="vista" style="display:grid;gap:32px"></div>
       <div class="foot">
-        <p><b>Come si leggono i numeri.</b> Nei periodi di più mesi i conteggi si sommano e le percentuali si ricalcolano sui totali. Il confronto è con il periodo precedente: il mese prima, il trimestre prima, l'anno prima. Un mese in corso non viene confrontato sui conteggi.</p>
+        <p><b>Come si leggono i numeri.</b> Nei periodi di più mesi i conteggi si sommano e le percentuali si ricalcolano sui totali. Il confronto è con il periodo precedente: il mese prima, il trimestre prima, l'anno prima. Un mese in corso non viene confrontato sui conteggi: per confrontare solo mesi chiusi, usa «Escludi il mese in corso».</p>
         <p><b>Differenze con il foglio Excel.</b> Qui Leapmotor e CA + Leasys entrano nei totali di gruppo e nei finanziamenti; alcune formule del foglio li escludevano o davano errore (#RIF!).</p>
       </div>
     </main>
@@ -408,6 +412,7 @@ const PAGINE = {
   panoramica:{t:"Contratti e finanziamenti del periodo", d:"Quanti contratti, quante immatricolazioni e quanto si finanzia, rispetto al periodo prima."},
   marchi:{t:"Come si dividono i marchi", d:"Chi porta più contratti e chi finanzia di più, marchio per marchio."},
   credito:{t:"Finanziarie, captive e Agos", d:"Come si dividono i finanziamenti e quanto pesano captive, Agos e loyalty."},
+  mercato:{t:"Il mercato dei nostri marchi", d:"Le vendite a privati e società, noleggio escluso: il mese in corso e da inizio anno, a confronto con il mercato."},
   inserisci:{t:"Inserisci un mese", d:"Gli stessi campi del foglio mensile, marchio per marchio."},
   crea:{t:"Crea il report", d:"Scegli le sezioni, scrivi il tuo commento e crea il PDF da mandare."}
 };
@@ -445,8 +450,8 @@ function set(o, path, v){ const ps = path.split("."); let x = o; ps.slice(0,-1).
 function selectBox(id, opzioni, label){ return `<div class="sel"><select id="${id}" class="t" aria-label="${esc(label)}">${opzioni}</select></div>`; }
 
 /* ---------- stato ---------- */
-const S = {docs:{}, mode:"loading", coll:null, owner:false};
-const V = {tab:"panoramica", gran:"mese", periodo:null, perimetro:"gruppo"};
+const S = {docs:{}, mercato:{}, mode:"loading", coll:null, owner:false};
+const V = {tab:"panoramica", gran:"mese", periodo:null, perimetro:"gruppo", escludi:false, agg:null};
 const E = {mese:null, marchio:"opel", draft:null, conferma:false, salvataggio:false};
 let toastTimer = null;
 function toast(titolo, testo, err){
@@ -491,7 +496,9 @@ function aggrega(keys, marchi){
 /* ---------- periodi ---------- */
 function chiavi(){ return Object.keys(S.docs).sort(); }
 function periodi(gran){
-  const ks = chiavi(); if (!ks.length) return [];
+  const tutte = chiavi(); if (!tutte.length) return [];
+  /* richiesta di Luca del 4/12/2026: si può escludere il mese in corso, per confrontare solo mesi chiusi */
+  const chiuse = tutte.filter(k=>!S.docs[k].parziale), ks = V.escludi && chiuse.length ? chiuse : tutte;
   const out = [];
   if (gran === "mese") ks.slice().reverse().forEach(k=>out.push({id:k, label:fmtMese(k), keys:[k]}));
   if (gran === "trimestre"){
@@ -551,6 +558,7 @@ function filtriBar(){
   return [["mese","Mese"],["trimestre","Trimestre"],["anno","Anno"],["12m","Ultimi 12 mesi"]].map(([k,t])=>`<button class="chip t" data-gran="${k}" aria-pressed="${V.gran===k}">${t}</button>`).join("")
     + `<label class="chip selchip">${cal}${ps.length > 1 ? selectBox("sel-periodo", ps.map(p=>`<option value="${p.id}"${p.id===V.periodo?" selected":""}>${esc(p.label)}</option>`).join(""), "Periodo") : `<span style="padding:0 10px 0 4px;font-weight:600">${esc(P.label)}</span>`}</label>`
     + `<label class="chip selchip">${selectBox("sel-perimetro", PERIMETRI.map(x=>`<option value="${x.k}"${x.k===V.perimetro?" selected":""}>${x.t}</option>`).join(""), "Perimetro")}</label>`
+    + (chiavi().some(k=>S.docs[k].parziale) ? `<button class="chip t" id="escludi-corso" aria-pressed="${V.escludi}">Escludi il mese in corso</button>` : "")
     + (a.parziale ? `<span class="chip warn">Include un mese in corso</span>` : "");
 }
 
@@ -1221,7 +1229,7 @@ async function scaricaReport(o){
 
 /* ---------- crea il report (solo l'editore; i testi restano nel browser) ---------- */
 let R = null;
-const chiaveR = () => `report-bozza-${V.gran}-${V.periodo}-${V.perimetro}`;
+const chiaveR = () => `report-bozza-${V.gran}-${V.periodo}-${V.perimetro}${V.escludi ? "-chiusi" : ""}`;
 function bozzaR(cur){
   const k = chiaveR();
   if (R && R.chiave === k) return R;
@@ -1258,6 +1266,82 @@ function vistaCrea(){
 
 /* ---------- render ---------- */
 /* accesso sobrio, alla Google (richiesta di Luca del 3/11): logo, "Accedi", nome del report, due campi */
+/* ---------- mercato (richiesta di Luca del 4/12/2026): report Federauto, vendite a privati e società, noleggio escluso ---------- */
+const MESI_FA = {gen:"gennaio",feb:"febbraio",mar:"marzo",apr:"aprile",mag:"maggio",giu:"giugno",lug:"luglio",ago:"agosto",set:"settembre",ott:"ottobre",nov:"novembre",dic:"dicembre"};
+const periodoFA = s => String(s || "").replace(/[A-Za-z]{3}/g, m => MESI_FA[m.toLowerCase()] || m).replace(/-/g, "–");
+const fmtAgg = id => { const [y, m, d] = id.split("-").map(Number); return `${d} ${MESI_IT[m - 1]} ${y}`; };
+const varM = x => x && x[1] ? (x[0] - x[1]) / x[1] * 100 : null;
+const segnoM = (d, punti) => d == null ? "n.d." : `${d > 0.05 ? "+" : d < -0.05 ? "−" : ""}${fmtDec(Math.abs(d), 1)}${punti ? " pt" : "%"}`;
+const clsM = d => d == null ? "" : d > 0.05 ? "m-su" : d < -0.05 ? "m-giu" : "";
+function idsMercato(){ return Object.keys(S.mercato || {}).sort().reverse(); }
+function mercatoCorrente(){
+  const ids = idsMercato(); if (!ids.length) return null;
+  if (!V.agg || !S.mercato[V.agg]) V.agg = ids[0];
+  return {ids, D:S.mercato[V.agg], per:PERIMETRI.find(x=>x.k===V.perimetro)};
+}
+function sommaM(D, ks, amb){
+  let ok = false; const s = [0, 0];
+  ks.forEach(k=>{ const x = ((D.marchi || {})[k] || {})[amb]; if (x){ ok = true; s[0] += x[0]; s[1] += x[1]; } });
+  return ok ? s : null;
+}
+/* se un solo marchio sposta il risultato del gruppo di oltre 5 punti, lo si dice: il confronto senza di lui */
+function senzaPrimoM(D, per, amb){
+  if (per.m.length < 2) return "";
+  const c = per.m.map(k=>{ const x = ((D.marchi || {})[k] || {})[amb]; return x ? {k, d:x[0] - x[1]} : null; }).filter(Boolean).sort((a, b)=>Math.abs(b.d) - Math.abs(a.d));
+  if (c.length < 2) return "";
+  const dTot = varM(sommaM(D, per.m, amb)), dResto = varM(sommaM(D, per.m.filter(k=>k !== c[0].k), amb));
+  if (dTot == null || dResto == null || Math.abs(dTot - dResto) < 5) return "";
+  return `<div class="kpi-d"><span class="v">${segnoM(dResto)}</span>senza ${esc(MK[c[0].k].t)}</div>`;
+}
+function cellaTrendM(D, per, amb, titolo, Y){
+  const x = sommaM(D, per.m, amb), dx = varM(x), dm = varM(D.mercato[amb]);
+  if (!x) return kpiCell(titolo, "—", "nessun dato per questi marchi nel report", "");
+  const dist = dx != null && dm != null ? dx - dm : null;
+  const giudizio = dist == null ? "" : `<div class="kpi-d"><span class="v${dist > 0.05 ? " up" : dist < -0.05 ? " down" : ""}">${dist > 0.05 ? "▲ " : dist < -0.05 ? "▼ " : ""}${segnoM(dist, true)}</span>${dist > 0.05 ? "meglio del mercato" : dist < -0.05 ? "peggio del mercato" : "come il mercato"} (${segnoM(dm)})</div>`;
+  return kpiCell(titolo, `<span class="${clsM(dx)}">${segnoM(dx)}</span>`, `${fmt(x[0])} auto contro ${fmt(x[1])} nel ${Y - 1}`, giudizio + senzaPrimoM(D, per, amb));
+}
+function cellaQuotaM(D, per, amb, titolo, Y){
+  const x = sommaM(D, per.m, amb), m = D.mercato[amb];
+  if (!x) return kpiCell(titolo, "—", "", "");
+  const q = pct(x[0], m[0]), q0 = pct(x[1], m[1]);
+  return kpiCell(titolo, fmtP(q), `${fmtP(q0)} nel ${Y - 1}`, delta(q, q0, true, String(Y - 1)));
+}
+function vistaMercato(){
+  if (S.mode === "loading") return scheletro();
+  if (S.mode === "assente") return vuoto("Mercato", "Dati non disponibili", "Non riesco a leggere i dati in questo momento. Ricarica la pagina tra qualche istante.");
+  const cur = mercatoCorrente();
+  if (!cur) return vuoto("Mercato", "Nessun report Federauto caricato", "La pagina mostra le vendite dei nostri marchi dal report Federauto «Andamento del mercato autovetture in Italia», appena viene caricato.");
+  const {D, per} = cur, Y = Number(V.agg.slice(0, 4)), pm = periodoFA(D.periodi.mese), pa = periodoFA(D.periodi.anno);
+  const kpi = `<div class="kpis">
+      ${cellaTrendM(D, per, "mese", `Mese in corso · ${esc(pm.replace(/ \d{4}$/, ""))}`, Y)}
+      ${cellaTrendM(D, per, "anno", `Da inizio anno · ${esc(pa.replace(/ \d{4}$/, ""))}`, Y)}
+      ${cellaQuotaM(D, per, "mese", "Quota di mercato, mese", Y)}
+      ${cellaQuotaM(D, per, "anno", "Quota di mercato, anno", Y)}
+    </div>`;
+  const cella = (x, dm) => { const d = varM(x), dist = d != null && dm != null ? d - dm : null;
+    return `<td>${x ? fmt(x[0]) : "—"}</td><td class="${clsM(d)}">${x ? segnoM(d) : "—"}</td><td class="${clsM(dist)}">${dist == null ? "—" : `${dist > 0.05 ? "▲ " : dist < -0.05 ? "▼ " : ""}${segnoM(dist, true)}`}</td>`; };
+  const dmM = varM(D.mercato.mese), dmA = varM(D.mercato.anno);
+  const riga = (nome, ks, cls, k) => { const xm = sommaM(D, ks, "mese"), xa = sommaM(D, ks, "anno");
+    return `<tr class="${cls || ""}"><td>${k ? `<span class="sq" style="background:${COL_MARCHIO[k][0]}"></span>` : ""}${esc(nome)}</td>${cella(xm, dmM)}${cella(xa, dmA)}<td class="dim">${xa ? fmtP(pct(xa[0], D.mercato.anno[0])) : "—"}</td></tr>`; };
+  const ordine = per.m.slice().sort((a, b)=>(sommaM(D, [b], "anno") || [0])[0] - (sommaM(D, [a], "anno") || [0])[0]);
+  const m = D.mercato;
+  const tabella = `<section style="display:grid;gap:14px"><div class="sec-head"><div><p class="kicker">Marchio per marchio</p><h2>Chi cresce più del mercato</h2><p class="sub">Variazione sullo stesso periodo del ${Y - 1}; «Rispetto al mercato» è la differenza in punti con la variazione del mercato</p></div></div>
+    <div class="tw"><table>
+    <thead><tr class="grp"><th></th><th colspan="3" style="text-align:center">Mese in corso · ${esc(pm)}</th><th colspan="3" style="text-align:center">Da inizio anno · ${esc(pa)}</th><th></th></tr>
+    <tr><th>Marchio</th><th>Auto</th><th>Sul ${Y - 1}</th><th>Rispetto al mercato</th><th>Auto</th><th>Sul ${Y - 1}</th><th>Rispetto al mercato</th><th>Quota</th></tr></thead>
+    <tbody>${ordine.map(k=>riga(MK[k].t, [k], "", k)).join("")}${per.m.length > 1 ? riga("Totale " + per.t.toLowerCase(), per.m, "tot") : ""}
+    <tr class="dim"><td>Mercato, privati e società</td><td>${fmt(m.mese[0])}</td><td>${segnoM(dmM)}</td><td></td><td>${fmt(m.anno[0])}</td><td>${segnoM(dmA)}</td><td></td><td>100%</td></tr></tbody></table></div>
+    <p class="m-fonte">Fonte: Federauto, «Andamento del mercato autovetture in Italia», report del ${esc(fmtAgg(V.agg))}. Vendite a privati e società, noleggio escluso. Il mese in corso arriva fino al giorno del report e si confronta con gli stessi giorni del ${Y - 1}. Dati a uso interno.</p></section>`;
+  return kpi + tabella;
+}
+function filtriMercato(){
+  const cur = mercatoCorrente(); if (!cur) return "";
+  const cal = `<svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>`;
+  const fa = id => `Federauto, ${fmtAgg(id)}`;
+  return `<label class="chip selchip">${cal}${cur.ids.length > 1 ? selectBox("sel-agg", cur.ids.map(id=>`<option value="${id}"${id === V.agg ? " selected" : ""}>${esc(fa(id))}</option>`).join(""), "Report Federauto") : `<span style="padding:0 10px 0 4px;font-weight:600">${esc(fa(V.agg))}</span>`}</label>`
+    + `<label class="chip selchip">${selectBox("sel-perimetro", PERIMETRI.map(x=>`<option value="${x.k}"${x.k === V.perimetro ? " selected" : ""}>${x.t}</option>`).join(""), "Perimetro")}</label>`;
+}
+
 function vistaAccesso(){
   if (S.mode === "negato") return `<div class="accesso"><span class="g-logo" aria-hidden="true">A</span><h2>Account non abilitato</h2>
     <p>${esc(S.email || "Questo account")} non ha accesso al Report Finanziamenti. Per richiederlo, rivolgiti a chi gestisce il report.</p>
@@ -1271,7 +1355,7 @@ function vistaAccesso(){
 }
 
 function render(){
-  const lettura = LETTURA.includes(V.tab);
+  const lettura = LETTURA.includes(V.tab), mercato = V.tab === "mercato";
   if (S.mode === "login" || S.mode === "negato"){
     document.querySelector(".nav").hidden = true;
     document.querySelector(".masthead").hidden = true; document.querySelector(".foot").hidden = true;
@@ -1296,11 +1380,12 @@ function render(){
   $("#pag-titolo").textContent = PAGINE[V.tab].t; $("#pag-dek").textContent = PAGINE[V.tab].d;
   $("#stato-dati").innerHTML = (ks.length ? `Ultimo mese: <b>${esc(fmtMese(ks[ks.length-1]))}</b>${S.docs[ks[ks.length-1]].parziale ? " · in corso" : ""}${S.mode === "statico" && S.generato ? ` · copia del ${esc(S.generato)}` : ""}` : "")
     + (S.sb && S.email ? ` · ${esc(S.email)} · <button class="t" id="esci" style="font:inherit;color:inherit;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer">Esci</button>` : "");
-  $("#filtri").innerHTML = filtriBar();
+  $("#filtri").innerHTML = mercato ? filtriMercato() : filtriBar();
+  if (mercato){ const cm = mercatoCorrente(); $("#pag-sopra").textContent = cm ? `${cm.per.t === "Gruppo" ? "Tutto il gruppo" : cm.per.t} · Federauto, ${fmtAgg(V.agg)}` : "Mercato"; }
   /* il pulsante del PDF predefinito serve solo a chi non ha la pagina "Crea il report", cioè ai lettori (richiesta di Luca del 3/11) */
   $("#azione-testata").innerHTML = lettura && ks.length && S.downloads !== null && !S.owner ? `<button class="g-pdf t" id="scarica-pdf" ${V.pdfInCorso ? "disabled" : ""}><svg class="g-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>${V.pdfInCorso ? "Preparazione…" : "Report PDF"}</button>` : "";
-  $("#vista").className = lettura ? "lettura" : "lavoro";
-  $("#vista").innerHTML = lettura ? vistaLettura() : V.tab === "crea" ? vistaCrea() : vistaInserisci();
+  $("#vista").className = lettura || mercato ? "lettura" : "lavoro";
+  $("#vista").innerHTML = lettura ? vistaLettura() : mercato ? vistaMercato() : V.tab === "crea" ? vistaCrea() : vistaInserisci();
   if (V.tab === "panoramica") disegnaGrafici();
   if (V.tab === "panoramica" || V.tab === "credito") disegnaExtra();
   if (V.tab === "marchi") etichetteQuote();
@@ -1321,6 +1406,7 @@ document.addEventListener("click", async e=>{
   if (t.id === "riscrivi-punti" && R){ const cur = periodoCorrente(); if (cur){ const a = aggrega(cur.P.keys, cur.per.m), c = cur.P.cmpOk ? aggrega(cur.P.cmp, cur.per.m) : null; R.punti = puntiChiave(cur.P, cur.per, a, c); salvaR(); render(); toast("Punti riscritti", "I punti in evidenza ripartono dai numeri del periodo."); } return; }
   if (t.id === "ripristina-report" && R){ try { localStorage.removeItem(R.chiave); } catch(err){} R = null; render(); toast("Report ripristinato", "Testi, sezioni e punti tornano quelli predefiniti."); return; }
   if (t.id === "crea-pdf" && R){ if (!V.pdfInCorso) scaricaReport(R); return; }
+  if (t.id === "escludi-corso"){ V.escludi = !V.escludi; render(); return; }
   const g = e.target.closest && e.target.closest("[data-gran]"); if (g){ V.gran = g.getAttribute("data-gran"); V.periodo = null; render(); return; }
   const pr = e.target.closest && e.target.closest("[data-perimetro]"); if (pr){ scegliPerimetro(pr.getAttribute("data-perimetro")); return; }
   const em = e.target.closest && e.target.closest("[data-emarchio]"); if (em){ E.marchio = em.getAttribute("data-emarchio"); render(); return; }
@@ -1353,6 +1439,7 @@ document.addEventListener("change", e=>{
   const t = e.target;
   if (R && t.hasAttribute && t.hasAttribute("data-sez")){ const x = R.sezioni.find(y=>y.id === t.getAttribute("data-sez")); if (x) x.on = t.checked; salvaR(); return; }
   if (t.id === "sel-periodo"){ V.periodo = t.value; render(); return; }
+  if (t.id === "sel-agg"){ V.agg = t.value; render(); return; }
   if (t.id === "sel-perimetro"){ V.perimetro = t.value; render(); return; }
   if (t.id === "e-mese" || t.id === "e-anno"){ caricaDraft(mk(Number($("#e-anno").value), Number($("#e-mese").value))); render(); return; }
   if (t.id === "f-parziale"){ E.draft.parziale = t.checked; salvaBozza(); return; }
@@ -1389,6 +1476,7 @@ function avviaStatico(){
   const st = window.DATI_STATICI;
   S.mode = "statico"; S.owner = false; S.docs = {};
   (st.mesi || []).forEach(d=>{ if (d && /^\d{4}-\d{2}$/.test(d.mese)) S.docs[d.mese] = d; });
+  S.mercato = {}; (st.mercato || []).forEach(d=>{ if (d && /^\d{4}-\d{2}-\d{2}$/.test(d.aggiornamento)) S.mercato[d.aggiornamento] = d; });
   S.generato = st.generato || null;
   S.downloads = downloadBrowser;
   render();
@@ -1403,7 +1491,9 @@ async function avviaSupabase(cfg){
     if (error) throw error;
     const docs = {};
     data.forEach(r=>{ if (/^\d{4}-\d{2}$/.test(r.mese)) docs[r.mese] = r.dati; });
-    S.docs = docs; render();
+    /* i report Federauto della pagina Mercato: se la tabella manca o non risponde, la pagina resta vuota e il resto funziona */
+    const mer = {}; try { const rm = await sb.from("mercato").select("aggiornamento, dati"); (rm.data || []).forEach(r=>{ if (/^\d{4}-\d{2}-\d{2}$/.test(r.aggiornamento)) mer[r.aggiornamento] = r.dati; }); } catch(e){}
+    S.docs = docs; S.mercato = mer; render();
   };
   // lo stesso livello dati della versione su claude.ai: doc(mese).set / .delete
   const errore = (error) => { if (error) throw (error.code === "42501" ? {code:"invalid_argument"} : error); };
@@ -1413,7 +1503,7 @@ async function avviaSupabase(cfg){
   })};
   let entrato = null;
   const entra = async (session) => {
-    if (!session){ entrato = null; S.email = null; S.owner = false; S.docs = {}; S.mode = "login"; render(); return; }
+    if (!session){ entrato = null; S.email = null; S.owner = false; S.docs = {}; S.mercato = {}; S.mode = "login"; render(); return; }
     if (entrato === session.user.id) return;
     entrato = session.user.id;
     S.email = session.user.email; S.mode = "loading"; render();
@@ -1443,6 +1533,11 @@ async function avvia(){
       snap.docs.forEach(d=>{ if (/^\d{4}-\d{2}$/.test(d.id)) docs[d.id] = d.data(); });
       S.docs = docs; render();
     }, ()=>{ S.mode = "assente"; render(); });
+    db.collection("mercato").onSnapshot(snap=>{
+      const mer = {};
+      snap.docs.forEach(d=>{ if (/^\d{4}-\d{2}-\d{2}$/.test(d.id)) mer[d.id] = d.data(); });
+      S.mercato = mer; render();
+    }, ()=>{});
   } catch(e){ S.mode = "assente"; render(); }
 }
 render();
